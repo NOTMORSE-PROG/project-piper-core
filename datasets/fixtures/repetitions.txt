@@ -1,0 +1,5 @@
+Piper fixture: repeated phrases exercise obvious byte redundancy.
+green pipes carry bytes; green pipes carry bytes; green pipes carry bytes.
+lossless means every byte returns; lossless means every byte returns.
+0000000000000000000000000000000000000000000000000000000000000000
+ABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCDABCD

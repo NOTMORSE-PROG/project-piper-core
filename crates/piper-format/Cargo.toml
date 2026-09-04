@@ -1,0 +1,13 @@
+[package]
+name = "piper-format"
+description = "Experimental Piper lossless container framing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

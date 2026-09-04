@@ -1,0 +1,9 @@
+{
+  "fixture": "piper-v0.0.1",
+  "purpose": "round-trip and report plumbing only",
+  "records": [
+    {"id": 1, "kind": "text", "active": true, "values": [1, 1, 2, 3, 5, 8]},
+    {"id": 2, "kind": "source", "active": false, "values": [1, 1, 2, 3, 5, 8]},
+    {"id": 3, "kind": "json", "active": true, "values": [1, 1, 2, 3, 5, 8]}
+  ]
+}

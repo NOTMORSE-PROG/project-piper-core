@@ -1,0 +1,20 @@
+[package]
+name = "piper-core"
+description = "Streaming lossless encode/decode engine for Piper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+hex.workspace = true
+piper-format = { path = "../piper-format" }
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
