@@ -4,8 +4,19 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  verify:
+  lint:
+    name: Format and lint
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,6 +28,56 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  release:
+    name: Release build and fixture round trip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked
+      - name: Round trip every fixture in every mode
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $piper = 'target/release/piper.exe'
+          $work = Join-Path $env:RUNNER_TEMP 'roundtrip'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $modes = 'stored', 'selective-rle', 'scout-rle', 'packet-savings-rle', 'selective-lz'
+          foreach ($fixture in Get-ChildItem datasets/fixtures -File) {
+              $expected = (Get-FileHash -Algorithm SHA256 $fixture.FullName).Hash
+              foreach ($mode in $modes) {
+                  $packed = Join-Path $work "$($fixture.Name).$mode.piper"
+                  $restored = Join-Path $work "$($fixture.Name).$mode.out"
+                  & $piper compress $fixture.FullName $packed --mode $mode --force
+                  if ($LASTEXITCODE -ne 0) { throw "compress failed: $($fixture.Name) $mode" }
+                  & $piper verify $packed
+                  if ($LASTEXITCODE -ne 0) { throw "verify failed: $($fixture.Name) $mode" }
+                  & $piper decompress $packed $restored --force
+                  if ($LASTEXITCODE -ne 0) { throw "decompress failed: $($fixture.Name) $mode" }
+                  $actual = (Get-FileHash -Algorithm SHA256 $restored).Hash
+                  if ($actual -ne $expected) { throw "round trip changed bytes: $($fixture.Name) $mode" }
+                  Write-Host "ok  $($fixture.Name)  $mode"
+              }
+          }

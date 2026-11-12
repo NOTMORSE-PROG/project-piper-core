@@ -18,6 +18,7 @@
 /docs/research-log.md
 /docs/research-process.md
 *.piper
+*.profraw
 *.tmp
 *.bak
 .DS_Store
