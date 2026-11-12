@@ -5,9 +5,11 @@ long-term research goal is to explore adaptive structural modeling, prediction,
 and entropy coding for heterogeneous byte streams while keeping throughput,
 memory use, latency, and deployment practical.
 
-Version 0.0.1 is intentionally a foundation. Piper currently stores blocks
-verbatim inside its own streaming container. It does not yet claim a novel
-compression algorithm or an advantage over Zstandard, LZ4, or any other codec.
+Version 0.0.1 is intentionally a foundation. Piper stores blocks by default and
+also contains an optional bounded selective-RLE baseline. The RLE path is
+lossless and non-expanding versus Stored under the same block partition, but it
+did not meet its general-input encode-time target. This is not a competitive
+compression claim or an advantage over Zstandard, LZ4, or any other codec.
 
 ## Current capabilities
 
@@ -32,6 +34,9 @@ compression algorithm or an advantage over Zstandard, LZ4, or any other codec.
 ./scripts/verify.ps1
 
 cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample.piper
+cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-rle.piper --mode selective-rle
+cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-scout.piper --mode scout-rle
+cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-signed.piper --mode packet-savings-rle
 cargo run --bin piper -- verify sample.piper --json
 cargo run --bin piper -- decompress sample.piper restored.txt
 
@@ -47,7 +52,7 @@ filtering, or pass `--log-format json` to `piper` and `--json-logs` to
 | Crate | Responsibility |
 |---|---|
 | `piper-format` | Versioned header, data frames, trailer, and parser bounds |
-| `piper-core` | Streaming stored-block encode/decode and SHA-256 verification |
+| `piper-core` | Streaming Stored/selective-RLE encode/decode and SHA-256 verification |
 | `piper-cli` | Filesystem workflow and human/JSON operation reports |
 | `piper-bench` | Comparable Piper/Zstd/LZ4 measurements and JSON/CSV reports |
 
@@ -79,10 +84,23 @@ is decoded and compared with the input, and the resulting report records both
 SHA-256 values. The included fixtures validate benchmark plumbing only; they are
 too small for meaningful performance claims.
 
+The optional `scout-rle` mode applies a fixed 32-anchor, radius-3 deterministic
+probe before the same exact selective-RLE encoder. Rejected blocks skip packet
+construction; accepted blocks use the unchanged codec-id-1 bytes and Stored
+still wins ties.
+
+The optional `packet-savings-rle` mode prices one deterministic 64-byte window
+in each of 64 strata on a one-MiB block. Positive total local packet savings
+admits the same exact non-expanding selector; rejection skips packet
+construction. Uniform data retains its exact shortcut, and other block sizes
+bypass this admission gate.
+
 ## Current limits
 
-- The Piper codec is stored-block framing and is expected to be larger than the
-  original input.
+- Stored is the default. Selective RLE is available as an experimental measured
+  baseline, but it missed the frozen general-input encode-time requirement.
+  Scout-RLE and the signed packet-savings gate are encoder-only admission
+  experiments, not general speed or compression claims.
 - The v0 benchmark harness reads each individual input into memory; the Piper
   core itself streams.
 - Peak memory and processor utilization are not yet sampled. Their report fields

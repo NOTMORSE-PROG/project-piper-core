@@ -17,6 +17,9 @@ pub const FORMAT_VERSION: u16 = 1;
 pub const DEFAULT_BLOCK_SIZE: u32 = 1024 * 1024;
 /// Hard decoder allocation limit for one block (64 MiB).
 pub const MAX_BLOCK_SIZE: u32 = 64 * 1024 * 1024;
+/// Largest raw block an LZ frame may declare (1 MiB), whatever the header's
+/// block size. The LZ codec's buffers are sized for this bound.
+pub const MAX_LZ_RAW_LEN: u32 = 1024 * 1024;
 
 const DATA_TAG: u8 = 0x01;
 const END_TAG: u8 = 0xff;
@@ -30,6 +33,11 @@ const FRAME_FLAGS: u16 = 0;
 pub enum CodecId {
     /// Payload bytes are stored verbatim.
     Stored = 0,
+    /// Payload uses Piper's bounded selective run-length packet grammar.
+    Rle = 1,
+    /// Payload is a strict LZ4-block-grammar sequence stream, strictly smaller
+    /// than the raw block and at most [`MAX_LZ_RAW_LEN`] raw bytes.
+    Lz = 2,
 }
 
 impl TryFrom<u8> for CodecId {
@@ -38,6 +46,8 @@ impl TryFrom<u8> for CodecId {
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::Stored),
+            1 => Ok(Self::Rle),
+            2 => Ok(Self::Lz),
             other => Err(FormatError::UnsupportedCodec(other)),
         }
     }
@@ -315,6 +325,10 @@ fn validate_frame_lengths(
         && encoded_len <= MAX_BLOCK_SIZE
         && match codec {
             CodecId::Stored => encoded_len == raw_len,
+            CodecId::Rle => encoded_len <= raw_len.saturating_add(raw_len.div_ceil(128)),
+            // LZ frames exist only when they save bytes, so an equal or larger
+            // payload is never valid, and the raw cap holds even under a 64 MiB header.
+            CodecId::Lz => raw_len <= MAX_LZ_RAW_LEN && encoded_len < raw_len,
         };
     if valid {
         Ok(())
@@ -408,6 +422,30 @@ mod tests {
     }
 
     #[test]
+    fn rle_records_preserve_independent_lengths() {
+        let bytes = {
+            let mut writer = ContainerWriter::new(Vec::new(), 16).unwrap();
+            writer.write_data(CodecId::Rle, 8, &[0x86, b'A']).unwrap();
+            writer
+                .finish(Trailer {
+                    original_size: 8,
+                    sha256: [9; 32],
+                })
+                .unwrap()
+        };
+
+        let mut reader = ContainerReader::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            reader.next_record().unwrap(),
+            Record::Data {
+                codec: CodecId::Rle,
+                raw_len: 8,
+                payload: vec![0x86, b'A'],
+            }
+        );
+    }
+
+    #[test]
     fn rejects_oversized_header_before_allocating() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&MAGIC);
@@ -473,6 +511,105 @@ mod tests {
         let mut reader = ContainerReader::new(Cursor::new(bytes)).unwrap();
         assert!(matches!(
             reader.next_record(),
+            Err(FormatError::InvalidFrameLength { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_disproportionate_rle_length_before_allocating() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&16_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&[DATA_TAG, CodecId::Rle as u8]);
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&1_u32.to_le_bytes());
+        bytes.extend_from_slice(&3_u32.to_le_bytes());
+
+        let mut reader = ContainerReader::new(Cursor::new(bytes)).unwrap();
+        assert!(matches!(
+            reader.next_record(),
+            Err(FormatError::InvalidFrameLength { .. })
+        ));
+    }
+
+    fn frame_prefix(block_size: u32, codec: u8, raw_len: u32, encoded_len: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&block_size.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&[DATA_TAG, codec]);
+        bytes.extend_from_slice(&0_u16.to_le_bytes());
+        bytes.extend_from_slice(&raw_len.to_le_bytes());
+        bytes.extend_from_slice(&encoded_len.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn lz_records_round_trip() {
+        // ABCDABCDABCD12345: four literals, an 8-byte match at distance 4, then
+        // the five mandatory trailing literals.
+        let payload = [
+            0x44, b'A', b'B', b'C', b'D', 0x04, 0x00, 0x50, b'1', b'2', b'3', b'4', b'5',
+        ];
+        let bytes = {
+            let mut writer = ContainerWriter::new(Vec::new(), 32).unwrap();
+            writer.write_data(CodecId::Lz, 17, &payload).unwrap();
+            writer
+                .finish(Trailer {
+                    original_size: 17,
+                    sha256: [3; 32],
+                })
+                .unwrap()
+        };
+        assert_eq!(bytes.len(), 61 + 12 + payload.len());
+        assert_eq!(bytes[21], 2);
+
+        let mut reader = ContainerReader::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(
+            reader.next_record().unwrap(),
+            Record::Data {
+                codec: CodecId::Lz,
+                raw_len: 17,
+                payload: payload.to_vec(),
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_lz_lengths_before_reading_payload() {
+        // No payload bytes follow the frame header, so passing validation would
+        // surface as an EOF error instead of a length error.
+        let cases = [
+            ("raw zero", 16, 0, 1),
+            ("encoded zero", 16, 8, 0),
+            ("encoded equals raw", 16, 8, 8),
+            ("encoded above raw", 16, 8, 9),
+            ("raw above block", 16, 17, 4),
+            ("raw above lz cap", MAX_BLOCK_SIZE, MAX_LZ_RAW_LEN + 1, 4),
+        ];
+        for (name, block_size, raw_len, encoded_len) in cases {
+            let bytes = frame_prefix(block_size, CodecId::Lz as u8, raw_len, encoded_len);
+            let mut reader = ContainerReader::new(Cursor::new(bytes)).unwrap();
+            assert!(
+                matches!(
+                    reader.next_record(),
+                    Err(FormatError::InvalidFrameLength { .. })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn writer_refuses_lz_frame_that_does_not_shrink() {
+        let mut writer = ContainerWriter::new(Vec::new(), 16).unwrap();
+        assert!(matches!(
+            writer.write_data(CodecId::Lz, 4, b"abcd"),
             Err(FormatError::InvalidFrameLength { .. })
         ));
     }

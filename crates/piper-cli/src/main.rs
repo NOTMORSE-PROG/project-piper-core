@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use piper_core::{DecodeOptions, EncodeOptions, StreamStats, compress, decompress};
+use piper_core::{DecodeOptions, EncodeMode, EncodeOptions, StreamStats, compress, decompress};
 use serde::Serialize;
 use tempfile::NamedTempFile;
 use tracing::{info, warn};
@@ -37,9 +37,30 @@ enum LogFormat {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CompressionMode {
+    Stored,
+    SelectiveRle,
+    ScoutRle,
+    PacketSavingsRle,
+    SelectiveLz,
+}
+
+impl From<CompressionMode> for EncodeMode {
+    fn from(value: CompressionMode) -> Self {
+        match value {
+            CompressionMode::Stored => Self::Stored,
+            CompressionMode::SelectiveRle => Self::SelectiveRle,
+            CompressionMode::ScoutRle => Self::ScoutRle,
+            CompressionMode::PacketSavingsRle => Self::PacketSavingsRle,
+            CompressionMode::SelectiveLz => Self::SelectiveLz,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Wrap a byte stream in the Piper v1 stored-block container.
+    /// Compress a byte stream into the Piper v1 container.
     Compress(CompressArgs),
     /// Restore and verify a Piper container.
     Decompress(DecompressArgs),
@@ -56,6 +77,9 @@ struct CompressArgs {
     /// Uncompressed bytes per container block.
     #[arg(long, default_value_t = piper_format::DEFAULT_BLOCK_SIZE)]
     block_size: u32,
+    /// Per-block compression mode.
+    #[arg(long, value_enum, default_value_t = CompressionMode::Stored)]
+    mode: CompressionMode,
     /// Replace an existing destination after a successful encode.
     #[arg(long)]
     force: bool,
@@ -158,6 +182,7 @@ fn run_compress(args: &CompressArgs) -> Result<()> {
         input = %args.input.display(),
         output = %args.output.display(),
         block_size = args.block_size,
+        mode = ?args.mode,
         "starting encode"
     );
     let stats = compress(
@@ -165,6 +190,7 @@ fn run_compress(args: &CompressArgs) -> Result<()> {
         BufWriter::new(temporary.as_file_mut()),
         EncodeOptions {
             block_size: args.block_size,
+            mode: args.mode.into(),
         },
     )
     .context("encode Piper stream")?;

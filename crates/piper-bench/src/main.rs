@@ -10,7 +10,9 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use clap::{Parser, ValueEnum};
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
-use piper_core::{DecodeOptions, EncodeOptions};
+use piper_core::{
+    DecodeOptions, EncodeMode, EncodeOptions, PacketSavingsDecision, packet_savings_gate,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sysinfo::System;
@@ -80,7 +82,17 @@ struct Args {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Codec {
+    /// Piper Stored baseline; retained as `piper` for protocol compatibility.
     Piper,
+    PiperUniform,
+    PiperPacket,
+    PiperUnselected,
+    PiperSelected,
+    PiperScoutOnly,
+    PiperScoutRle,
+    PiperPacketSavingsOnly,
+    PiperPacketSavingsRle,
+    PiperLz,
     Zstd,
     Lz4,
 }
@@ -150,6 +162,10 @@ struct BenchmarkResult {
     original_sha256: String,
     decoded_sha256: String,
     roundtrip_verified: bool,
+    packet_savings_evaluated: Option<bool>,
+    packet_savings_accepted: Option<bool>,
+    packet_savings_signed_bytes: Option<i32>,
+    packet_savings_inspected_bytes: Option<u32>,
     peak_ram_bytes: Option<u64>,
     cpu_utilization_percent: Option<f64>,
 }
@@ -200,9 +216,139 @@ fn main() -> Result<()> {
                     "piper-stored",
                     env!("CARGO_PKG_VERSION"),
                     &format!("block_size={}", args.block_size),
+                    None,
                     args.warmups,
                     args.iterations,
-                    || piper_trial(&data, args.block_size),
+                    || piper_trial(&data, args.block_size, EncodeMode::Stored),
+                )?),
+                Codec::PiperUniform => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "uniform-only",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!("block_size={}; mode=uniform-only", args.block_size),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::UniformOnly),
+                )?),
+                Codec::PiperPacket => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "packet-only",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!("block_size={}; mode=packet-only", args.block_size),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::PacketOnly),
+                )?),
+                Codec::PiperUnselected => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "uniform-plus-packets-unselected",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!("block_size={}; mode=rle-unselected", args.block_size),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::RleUnselected),
+                )?),
+                Codec::PiperSelected => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "selective-rle",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!("block_size={}; mode=selective-rle", args.block_size),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::SelectiveRle),
+                )?),
+                Codec::PiperScoutOnly => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "scout-only-counter",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!(
+                        "block_size={}; mode=scout-only; schedule=splitmix; seed=0x4558503030303453; q=32; h=3; L=4; tau=1",
+                        args.block_size
+                    ),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::ScoutOnly),
+                )?),
+                Codec::PiperScoutRle => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "scout-rle-splitmix-v1",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!(
+                        "block_size={}; mode=scout-rle; schedule=splitmix; seed=0x4558503030303453; q=32; h=3; L=4; tau=1",
+                        args.block_size
+                    ),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::ScoutRle),
+                )?),
+                Codec::PiperPacketSavingsOnly => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "packet-savings-only-counter",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!(
+                        "block_size={}; mode=packet-savings-only; schedule=splitmix; seed=0x4558503030303553; q=64; w=64; threshold=1",
+                        args.block_size
+                    ),
+                    Some((args.block_size, EncodeMode::PacketSavingsOnly)),
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::PacketSavingsOnly),
+                )?),
+                Codec::PiperPacketSavingsRle => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "packet-savings-rle-v1",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!(
+                        "block_size={}; mode=packet-savings-rle; schedule=splitmix; seed=0x4558503030303553; q=64; w=64; threshold=1",
+                        args.block_size
+                    ),
+                    Some((args.block_size, EncodeMode::PacketSavingsRle)),
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::PacketSavingsRle),
+                )?),
+                Codec::PiperLz => results.push(benchmark_case(
+                    &run_id,
+                    &dataset_path,
+                    &source_hash,
+                    &data,
+                    "piper-lz",
+                    env!("CARGO_PKG_VERSION"),
+                    &format!("block_size={}; mode=selective-lz", args.block_size),
+                    None,
+                    args.warmups,
+                    args.iterations,
+                    || piper_trial(&data, args.block_size, EncodeMode::SelectiveLz),
                 )?),
                 Codec::Zstd => {
                     for &level in &args.zstd_levels {
@@ -217,6 +363,7 @@ fn main() -> Result<()> {
                                 zstd::zstd_safe::version_string()
                             ),
                             &format!("level={level}"),
+                            None,
                             args.warmups,
                             args.iterations,
                             || zstd_trial(&data, level),
@@ -231,6 +378,7 @@ fn main() -> Result<()> {
                     "lz4-frame",
                     "lz4_flex crate 0.14.0",
                     "default frame settings",
+                    None,
                     args.warmups,
                     args.iterations,
                     || lz4_trial(&data),
@@ -370,6 +518,7 @@ fn benchmark_case<F>(
     codec: &str,
     codec_version: &str,
     settings: &str,
+    packet_savings_observation: Option<(u32, EncodeMode)>,
     warmups: u32,
     iterations: u32,
     mut trial: F,
@@ -419,6 +568,11 @@ where
     let decoded_sha256 = decoded_hash.context("missing decoded hash")?;
     let verified = decoded_sha256 == source_hash;
     ensure!(verified, "{codec} SHA-256 verification failed");
+    // Keep experimental telemetry outside every timed sample. For a single
+    // block, this reproduces the gate invocation made by the selected mode;
+    // a scalar observation is intentionally absent for multi-block inputs.
+    let packet_savings = packet_savings_observation
+        .and_then(|(block_size, mode)| observe_packet_savings(data, block_size, mode));
 
     Ok(BenchmarkResult {
         run_id: run_id.to_owned(),
@@ -440,18 +594,22 @@ where
         original_sha256: source_hash.to_owned(),
         decoded_sha256,
         roundtrip_verified: verified,
+        packet_savings_evaluated: packet_savings.map(|value| value.evaluated),
+        packet_savings_accepted: packet_savings.map(|value| value.accepted),
+        packet_savings_signed_bytes: packet_savings.map(|value| value.signed_savings),
+        packet_savings_inspected_bytes: packet_savings.map(|value| value.inspected_bytes),
         peak_ram_bytes: None,
         cpu_utilization_percent: None,
     })
 }
 
-fn piper_trial(data: &[u8], block_size: u32) -> Result<Trial> {
+fn piper_trial(data: &[u8], block_size: u32, mode: EncodeMode) -> Result<Trial> {
     let mut encoded = Vec::with_capacity(data.len().saturating_add(128));
     let encode_started = Instant::now();
     piper_core::compress(
         Cursor::new(data),
         &mut encoded,
-        EncodeOptions { block_size },
+        EncodeOptions { block_size, mode },
     )?;
     let encode_elapsed = encode_started.elapsed();
 
@@ -471,6 +629,29 @@ fn piper_trial(data: &[u8], block_size: u32) -> Result<Trial> {
         encode_elapsed,
         decode_elapsed,
     })
+}
+
+fn observe_packet_savings(
+    data: &[u8],
+    block_size: u32,
+    mode: EncodeMode,
+) -> Option<PacketSavingsDecision> {
+    if block_size != piper_format::DEFAULT_BLOCK_SIZE
+        || data.is_empty()
+        || data.len() > block_size as usize
+    {
+        return None;
+    }
+
+    match mode {
+        EncodeMode::PacketSavingsOnly => Some(packet_savings_gate(data)),
+        EncodeMode::PacketSavingsRle
+            if !(data.len() >= 2 && data[1..].iter().all(|&byte| byte == data[0])) =>
+        {
+            Some(packet_savings_gate(data))
+        }
+        _ => None,
+    }
 }
 
 fn zstd_trial(data: &[u8], level: i32) -> Result<Trial> {
@@ -677,8 +858,113 @@ mod tests {
     #[test]
     fn every_baseline_trial_round_trips() {
         let data = b"repeat repeat repeat repeat";
-        assert_eq!(piper_trial(data, 8).unwrap().decoded, data);
+        for mode in [
+            EncodeMode::Stored,
+            EncodeMode::UniformOnly,
+            EncodeMode::PacketOnly,
+            EncodeMode::RleUnselected,
+            EncodeMode::SelectiveRle,
+            EncodeMode::ScoutOnly,
+            EncodeMode::ScoutRle,
+            EncodeMode::PacketSavingsOnly,
+            EncodeMode::PacketSavingsRle,
+        ] {
+            assert_eq!(piper_trial(data, 8, mode).unwrap().decoded, data);
+        }
         assert_eq!(zstd_trial(data, 3).unwrap().decoded, data);
         assert_eq!(lz4_trial(data).unwrap().decoded, data);
+    }
+
+    fn frame_codecs(encoded: &[u8]) -> Vec<piper_format::CodecId> {
+        let mut reader = piper_format::ContainerReader::new(encoded).unwrap();
+        let mut codecs = Vec::new();
+        while let piper_format::Record::Data { codec, .. } = reader.next_record().unwrap() {
+            codecs.push(codec);
+        }
+        codecs
+    }
+
+    #[test]
+    fn piper_lz_trial_emits_lz_frames_and_round_trips() {
+        let data: Vec<u8> = b"bounded lz finds this phrase again; "
+            .iter()
+            .copied()
+            .cycle()
+            .take(16_384)
+            .collect();
+        let trial = piper_trial(&data, 4096, EncodeMode::SelectiveLz).unwrap();
+        assert_eq!(trial.encoded[21], piper_format::CodecId::Lz as u8);
+        assert_eq!(frame_codecs(&trial.encoded), [piper_format::CodecId::Lz; 4]);
+        assert!(trial.encoded.len() < data.len());
+        assert_eq!(trial.decoded, data);
+    }
+
+    #[test]
+    fn piper_lz_keeps_short_blocks_stored() {
+        let data = [b'z'; 256];
+        let trial = piper_trial(&data, 12, EncodeMode::SelectiveLz).unwrap();
+        let codecs = frame_codecs(&trial.encoded);
+        assert_eq!(codecs.len(), data.len().div_ceil(12));
+        assert!(
+            codecs
+                .iter()
+                .all(|&codec| codec == piper_format::CodecId::Stored)
+        );
+        assert_eq!(trial.decoded, data);
+    }
+
+    #[test]
+    fn packet_savings_observation_matches_single_block_execution() {
+        let mut nonuniform = vec![0_u8; piper_format::DEFAULT_BLOCK_SIZE as usize];
+        nonuniform[1] = 1;
+        assert_eq!(
+            observe_packet_savings(
+                &nonuniform,
+                piper_format::DEFAULT_BLOCK_SIZE,
+                EncodeMode::PacketSavingsRle,
+            ),
+            Some(packet_savings_gate(&nonuniform))
+        );
+        assert_eq!(
+            observe_packet_savings(
+                &vec![7; piper_format::DEFAULT_BLOCK_SIZE as usize],
+                piper_format::DEFAULT_BLOCK_SIZE,
+                EncodeMode::PacketSavingsRle,
+            ),
+            None
+        );
+        assert!(
+            observe_packet_savings(
+                &nonuniform,
+                piper_format::DEFAULT_BLOCK_SIZE,
+                EncodeMode::PacketSavingsOnly,
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn packet_savings_observation_omits_inapplicable_shapes() {
+        let multiblock = vec![0_u8; piper_format::DEFAULT_BLOCK_SIZE as usize + 1];
+        assert_eq!(
+            observe_packet_savings(
+                &multiblock,
+                piper_format::DEFAULT_BLOCK_SIZE,
+                EncodeMode::PacketSavingsRle,
+            ),
+            None
+        );
+        assert_eq!(
+            observe_packet_savings(&[0; 4096], 4096, EncodeMode::PacketSavingsRle),
+            None
+        );
+        assert_eq!(
+            observe_packet_savings(
+                &[],
+                piper_format::DEFAULT_BLOCK_SIZE,
+                EncodeMode::PacketSavingsOnly,
+            ),
+            None
+        );
     }
 }

@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor, Read};
 
-use piper_core::{DecodeOptions, EncodeOptions, compress, decompress};
+use piper_core::{DecodeOptions, EncodeMode, EncodeOptions, compress, decompress};
 
 struct ShortReader<R> {
     inner: R,
@@ -21,27 +21,32 @@ fn works_with_fragmented_stream_reads() {
     let original: Vec<u8> = (0..100_000)
         .map(|index| u8::try_from(index % 239).unwrap())
         .collect();
-    let mut archive = Vec::new();
-    compress(
-        ShortReader {
-            inner: Cursor::new(&original),
-            maximum: 7,
-        },
-        &mut archive,
-        EncodeOptions { block_size: 4096 },
-    )
-    .unwrap();
+    for mode in [EncodeMode::Stored, EncodeMode::ScoutRle] {
+        let mut archive = Vec::new();
+        compress(
+            ShortReader {
+                inner: Cursor::new(&original),
+                maximum: 7,
+            },
+            &mut archive,
+            EncodeOptions {
+                block_size: 4096,
+                mode,
+            },
+        )
+        .unwrap();
 
-    let mut restored = Vec::new();
-    decompress(
-        ShortReader {
-            inner: Cursor::new(archive),
-            maximum: 3,
-        },
-        &mut restored,
-        DecodeOptions::default(),
-    )
-    .unwrap();
+        let mut restored = Vec::new();
+        decompress(
+            ShortReader {
+                inner: Cursor::new(archive),
+                maximum: 3,
+            },
+            &mut restored,
+            DecodeOptions::default(),
+        )
+        .unwrap();
 
-    assert_eq!(restored, original);
+        assert_eq!(restored, original);
+    }
 }

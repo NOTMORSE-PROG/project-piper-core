@@ -580,6 +580,7 @@ name = "piper-core"
 version = "0.0.1"
 dependencies = [
  "hex",
+ "lz4_flex",
  "piper-format",
  "sha2",
  "tempfile",
