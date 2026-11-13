@@ -478,8 +478,9 @@ enum BlockEncoding {
 
 /// Inspect a fixed set of deterministic, stratified anchors for nearby runs.
 ///
-/// The schedule and thresholds are fixed by EXP-0004. A non-empty block makes
-/// at most [`SCOUT_RLE_MAX_INSPECTIONS`] byte reads and uses fixed-size state.
+/// The schedule and thresholds are fixed; changing them changes which blocks
+/// are admitted. A non-empty block makes at most [`SCOUT_RLE_MAX_INSPECTIONS`]
+/// byte reads and uses fixed-size state.
 pub fn scout_rle(data: &[u8]) -> ScoutDecision {
     if data.is_empty() {
         return ScoutDecision {

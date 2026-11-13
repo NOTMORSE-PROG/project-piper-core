@@ -5,17 +5,22 @@ long-term research goal is to explore adaptive structural modeling, prediction,
 and entropy coding for heterogeneous byte streams while keeping throughput,
 memory use, latency, and deployment practical.
 
-Version 0.0.1 is intentionally a foundation. Piper stores blocks by default and
-also contains an optional bounded selective-RLE baseline. The RLE path is
-lossless and non-expanding versus Stored under the same block partition, but it
-did not meet its general-input encode-time target. This is not a competitive
-compression claim or an advantage over Zstandard, LZ4, or any other codec.
+Version 0.0.1 is intentionally a foundation. Piper stores blocks by default.
+It also contains opt-in experimental block modes: a bounded selective-RLE
+baseline, two encoder-only admission gates in front of it, and a bounded LZ
+mode. Every mode is lossless. The RLE path is non-expanding versus Stored under
+the same block partition, but it did not meet its general-input encode-time
+target. An LZ frame is written only when its payload is smaller than the raw
+block; otherwise the block is stored. None of this is a competitive compression
+claim or an advantage over Zstandard, LZ4, or any other codec.
 
 ## Current capabilities
 
 - Four-crate Rust workspace: format, core, command-line interface, and benchmark
   harness.
 - Bounded-block experimental `.piper` container.
+- Opt-in bounded LZ block mode (codec 2) using the LZ4 block grammar, with
+  strict decoding, a 1 MiB raw-block cap and a fixed encoder memory plan.
 - Streaming `Read`/`Write` encode and decode interfaces.
 - Whole-stream original-size and SHA-256 verification.
 - Rejection of malformed headers, invalid frame lengths, unsupported codecs,
@@ -26,6 +31,8 @@ compression claim or an advantage over Zstandard, LZ4, or any other codec.
 - JSON and CSV benchmark reports with raw timing samples, settings, hashes,
   toolchain details, hardware metadata, and explicit unmeasured fields.
 - Text or JSON diagnostics on stderr, separate from machine-readable output.
+- Continuous integration: formatting and Clippy, the test suite on Windows and
+  Linux, and a release build that round-trips every fixture in every mode.
 
 ## Quick start on Windows
 
@@ -37,6 +44,7 @@ cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample.piper
 cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-rle.piper --mode selective-rle
 cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-scout.piper --mode scout-rle
 cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-signed.piper --mode packet-savings-rle
+cargo run --bin piper -- compress datasets/fixtures/repetitions.txt sample-lz.piper --mode selective-lz
 cargo run --bin piper -- verify sample.piper --json
 cargo run --bin piper -- decompress sample.piper restored.txt
 
@@ -52,7 +60,7 @@ filtering, or pass `--log-format json` to `piper` and `--json-logs` to
 | Crate | Responsibility |
 |---|---|
 | `piper-format` | Versioned header, data frames, trailer, and parser bounds |
-| `piper-core` | Streaming Stored/selective-RLE encode/decode and SHA-256 verification |
+| `piper-core` | Streaming Stored, selective-RLE and selective-LZ encode/decode and SHA-256 verification |
 | `piper-cli` | Filesystem workflow and human/JSON operation reports |
 | `piper-bench` | Comparable Piper/Zstd/LZ4 measurements and JSON/CSV reports |
 
@@ -74,7 +82,7 @@ Run the deterministic smoke fixtures with:
 
 ```powershell
 ./scripts/benchmark-fixtures.ps1 `
-    -Output artifacts/benchmarks/fixtures `
+    -Output target/benchmarks/fixtures `
     -Iterations 7 `
     -Warmups 2
 ```
@@ -98,9 +106,11 @@ bypass this admission gate.
 ## Current limits
 
 - Stored is the default. Selective RLE is available as an experimental measured
-  baseline, but it missed the frozen general-input encode-time requirement.
-  Scout-RLE and the signed packet-savings gate are encoder-only admission
-  experiments, not general speed or compression claims.
+  baseline, but it missed its general-input encode-time target. Scout-RLE and
+  the signed packet-savings gate are encoder-only admission experiments, not
+  general speed or compression claims.
+- Selective LZ is opt-in, accepts block sizes of at most 1 MiB, and carries no
+  speed or compression-ratio claim.
 - The v0 benchmark harness reads each individual input into memory; the Piper
   core itself streams.
 - Peak memory and processor utilization are not yet sampled. Their report fields
