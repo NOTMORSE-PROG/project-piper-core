@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+benchmark-ablation = ["piper-core/benchmark-ablation", "dep:tempfile"]
+
 [[bin]]
 name = "piper-bench"
 path = "src/main.rs"
@@ -16,6 +19,7 @@ chrono = { version = "0.4.45", features = ["serde"] }
 clap.workspace = true
 csv.workspace = true
 hex.workspace = true
+lz4 = "=1.28.1"
 lz4_flex.workspace = true
 piper-core = { path = "../piper-core" }
 piper-format = { path = "../piper-format" }
@@ -23,6 +27,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sysinfo.workspace = true
+tempfile = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 walkdir.workspace = true

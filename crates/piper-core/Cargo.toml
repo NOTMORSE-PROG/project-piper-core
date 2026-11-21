@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+benchmark-ablation = []
+
 [dependencies]
 hex.workspace = true
 piper-format = { path = "../piper-format" }

@@ -309,9 +309,57 @@ fn block_encode_mode(options: EncodeOptions) -> EncodeMode {
 /// Returns an error for invalid options, input/output I/O failures, container
 /// write failures, or a stream-size counter overflow.
 pub fn compress<R: Read, W: Write>(
+    input: R,
+    output: W,
+    options: EncodeOptions,
+) -> Result<StreamStats, CoreError> {
+    compress_with_lz_config(input, output, options, &lz::EncodeConfig::primary())
+}
+
+/// Fixed search depths for complete-container LZ comparisons.
+#[cfg(feature = "benchmark-ablation")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzSearch {
+    /// Search up to sixteen candidates at each position.
+    Primary16,
+    /// Inspect only the first candidate at each position.
+    Ablation1,
+}
+
+#[cfg(feature = "benchmark-ablation")]
+impl LzSearch {
+    fn config(self) -> lz::EncodeConfig {
+        match self {
+            Self::Primary16 => lz::EncodeConfig::primary(),
+            Self::Ablation1 => lz::EncodeConfig::ablation_p1(),
+        }
+    }
+}
+
+/// Encode a complete selective-LZ stream with a fixed search depth.
+///
+/// # Errors
+///
+/// Returns the same configuration, I/O and framing errors as [`compress`].
+#[cfg(feature = "benchmark-ablation")]
+pub fn compress_lz_benchmark<R: Read, W: Write>(
+    input: R,
+    output: W,
+    block_size: u32,
+    search: LzSearch,
+) -> Result<StreamStats, CoreError> {
+    let options = EncodeOptions {
+        block_size,
+        mode: EncodeMode::SelectiveLz,
+    };
+    compress_with_lz_config(input, output, options, &search.config())
+}
+
+fn compress_with_lz_config<R: Read, W: Write>(
     mut input: R,
     output: W,
     options: EncodeOptions,
+    config: &lz::EncodeConfig,
 ) -> Result<StreamStats, CoreError> {
     let capacity = encoder_capacity(options)?;
     let block_mode = block_encode_mode(options);
@@ -344,7 +392,10 @@ pub fn compress<R: Read, W: Write>(
         if lz_mode {
             write_lz_block(
                 &mut container,
-                &mut lz_encoder,
+                &mut LzBlockEncoder {
+                    encoder: &mut lz_encoder,
+                    config,
+                },
                 &mut candidate,
                 &buffer[..read],
                 raw_len,
@@ -859,18 +910,32 @@ fn decode_rle<W: Write>(
     Ok(())
 }
 
+struct LzBlockEncoder<'a> {
+    encoder: &'a mut lz::Encoder,
+    config: &'a lz::EncodeConfig,
+}
+
 fn write_lz_block<W: Write>(
     container: &mut ContainerWriter<W>,
-    encoder: &mut lz::Encoder,
+    search: &mut LzBlockEncoder<'_>,
     candidate: &mut Vec<u8>,
     block: &[u8],
     raw_len: u32,
     input_capacity: usize,
     capacity: EncoderCapacity,
 ) -> Result<(), CoreError> {
-    let report = encoder
-        .encode(block, &lz::EncodeConfig::primary(), candidate)
+    let report = search
+        .encoder
+        .encode(block, search.config, candidate)
         .map_err(|error| CoreError::LzEncoderFault(format!("{error:?}")))?;
+    #[cfg(feature = "benchmark-ablation")]
+    trace!(
+        target: "piper_core::lz_work",
+        comparisons = report.counters.comparisons,
+        chain_visits = report.counters.chain_visits,
+        searches = report.counters.searches,
+        reset_writes = report.counters.reset_writes,
+    );
     // Each part is held to its own plan entry, so headroom in one cannot hide an
     // overrun in another. A short read still holds the full input buffer, so its
     // capacity is charged rather than the block length.
@@ -1015,6 +1080,16 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[cfg(feature = "benchmark-ablation")]
+    #[test]
+    fn fixed_searches_have_no_test_overrides() {
+        for (search, probes) in [(LzSearch::Primary16, 16), (LzSearch::Ablation1, 1)] {
+            let config = search.config();
+            assert_eq!(config.probes, probes);
+            assert!(!config.is_test_injected());
+        }
+    }
 
     fn round_trip(data: &[u8], block_size: u32) -> (Vec<u8>, StreamStats, StreamStats) {
         let mut encoded = Vec::new();
@@ -1529,7 +1604,10 @@ mod tests {
         let mut container = ContainerWriter::new(Vec::new(), 64).unwrap();
         let error = write_lz_block(
             &mut container,
-            &mut lz::Encoder::new(),
+            &mut LzBlockEncoder {
+                encoder: &mut lz::Encoder::new(),
+                config: &lz::EncodeConfig::primary(),
+            },
             &mut Vec::new(),
             &block,
             32,
