@@ -927,9 +927,8 @@ fn sample_list(values: &[u128]) -> String {
 }
 
 fn git_metadata() -> GitMetadata {
-    let commit = command_output("git", &["rev-parse", "HEAD"]);
-    let dirty =
-        command_output("git", &["status", "--porcelain"]).map(|output| !output.trim().is_empty());
+    let commit = command_output("git", &["rev-parse", "HEAD"]).filter(|value| !value.is_empty());
+    let dirty = command_output("git", &["status", "--porcelain"]).map(|output| !output.is_empty());
     if commit.is_none() {
         warn!("no Git commit is available; commit metadata will be null");
     }
@@ -951,7 +950,7 @@ fn host_metadata() -> HostMetadata {
         logical_threads: system.cpus().len(),
         physical_cores: System::physical_core_count(),
         total_memory_bytes: system.total_memory(),
-        rustc: command_output("rustc", &["--version"]),
+        rustc: command_output("rustc", &["--version"]).filter(|value| !value.is_empty()),
     }
 }
 
@@ -961,7 +960,7 @@ fn command_output(program: &str, arguments: &[&str]) -> Option<String> {
         return None;
     }
     let value = String::from_utf8(output.stdout).ok()?;
-    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
+    Some(value.trim().to_owned())
 }
 
 #[cfg(feature = "benchmark-ablation")]
